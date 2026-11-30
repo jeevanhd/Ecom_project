@@ -1,181 +1,84 @@
-const multer = require("multer");
+const { isObjectIdOrHexString } = require("mongoose");
 const cloudinary = require("../utilities/cloudinary.js");
-const fs = require("fs");
-const ProductModel = require("../Model/Product.model.js");
+const Product = require("../Model/Product.model.js");
 
-const createProductController = async (req, res) => {
-  const {
-    title,
-    description,
-    rating,
-    discountedPrice,
-    originalPrice,
-    quantity,
-    category,
-  } = req.body;
-
+async function getProductDataController(req, res, next) {
   try {
-    const arrayImage = req.files.map(async (singleFile) => {
-      return cloudinary.uploader
-        .upload(singleFile.path, {
-          folder: "uploads",
-        })
-        .then((result) => {
-          fs.unlinkSync(singleFile.path);
-          return result.url;
+    const data = await Product.find().select("-userEmail");
+    res.json({ data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function getSingleProductDocumentController(req, res, next) {
+  const { id } = req.query;
+  if (!isObjectIdOrHexString(id)) return res.status(400).json({ message: "Invalid product." });
+  try {
+    const data = await Product.findById(id).select("-userEmail");
+    if (!data) return res.status(404).json({ message: "Product not found." });
+    res.json({ data });
+  } catch (error) {
+    next(error);
+  }
+}
+
+function saveProduct(update) {
+  return async (req, res, next) => {
+    const { title, description, category } = req.body;
+    const originalPrice = Number(req.body.originalPrice);
+    const discountedPrice = Number(req.body.discountedPrice);
+    const rating = Number(req.body.rating);
+    const quantity = Number(req.body.quantity);
+    if (typeof title !== "string" || !title.trim() || title.length > 120
+      || typeof description !== "string" || !description.trim() || description.length > 3000
+      || !["male", "female", "kids"].includes(category) || !Number.isSafeInteger(quantity) || quantity < 0
+      || !Number.isFinite(rating) || rating < 0 || rating > 5 || !Number.isFinite(originalPrice)
+      || !Number.isFinite(discountedPrice) || discountedPrice <= 0 || originalPrice < discountedPrice) {
+      return res.status(400).json({ message: "Enter valid details, prices, rating and stock." });
+    }
+
+    const { id } = req.query;
+    if (update && !isObjectIdOrHexString(id)) return res.status(400).json({ message: "Invalid product." });
+    const uploaded = [];
+    try {
+      const changes = { title: title.trim(), description: description.trim(), category, originalPrice, discountedPrice, rating, quantity };
+      for (const file of req.files || []) {
+        const image = await new Promise((resolve, reject) => {
+          cloudinary.uploader.upload_stream({ folder: "ecomart", resource_type: "image" },
+            (error, result) => error ? reject(error) : resolve(result)).end(file.buffer);
         });
-    });
-    const dataImages = await Promise.all(arrayImage);
-
-    const StoreProductDetails = await ProductModel.create({
-      title,
-      description,
-      rating,
-      discountedPrice,
-      originalPrice,
-      quantity,
-      category,
-      images: dataImages,
-      userEmail: req.userEmailAddress,
-    });
-    return res.status(201).send({
-      message: "Image Successfully Uploaded",
-      success: true,
-      dataImages,
-      StoreProductDetails,
-    });
-  } catch (er) {
-    if (er instanceof multer.MulterError) {
-      return res.status(400).send({
-        message: "Multer error please send image less than 5 ",
-        success: false,
-      });
-    }
-
-    return res.status(500).send({ message: er.message, success: false });
-  }
-};
-
-const getProductDataController = async (req, res) => {
-  try {
-    const data = await ProductModel.find();
-    return res.status(200).send({
-      data,
-      message: "Data fetched successfully",
-      success: true,
-    });
-  } catch (er) {
-    return res.status(500).send({ message: er.message, success: false });
-  }
-};
-
-const updateProductController = async (req, res) => {
-  const {
-    title,
-    description,
-    rating,
-    discountedPrice,
-    originalPrice,
-    quantity,
-    category,
-  } = req.body;
-  const { id } = req.query;
-
-  try {
-    const checkIfProductExist = await ProductModel.findOne({ _id: id });
-
-    if (!checkIfProductExist) {
-      return res.status(404).send({ message: "product not found" });
-    }
-
-    const imageArray =
-      req.files &&
-      req.files.map(async (singleFile) => {
-        return cloudinary.uploader
-          .upload(singleFile.path, {
-            folder: "uploads",
-          })
-          .then((result) => {
-            fs.unlinkSync(singleFile.path);
-            return result.url;
-          });
-      });
-
-    const imageData = req.files && (await Promise.all(imageArray));
-    const updatedImages = req.files ? imageData : req.body.images;
-
-    const findAndUpdate = await ProductModel.findByIdAndUpdate(
-      { _id: id },
-      {
-        title,
-        description,
-        rating,
-        discountedPrice,
-        originalPrice,
-        quantity,
-        category,
-        images: updatedImages,
-      },
-      {
-        new: true,
+        uploaded.push(image);
       }
-    );
-
-    return res.status(201).send({
-      message: "Document updated successfully",
-      success: true,
-      updatedResult: findAndUpdate,
-    });
-  } catch (er) {
-    return res.status(500).send({ message: er.message, success: false });
-  }
-};
-
-const getSingleProductDocumentController = async (req, res) => {
-  const { id } = req.query;
-  try {
-    const data = await ProductModel.findOne({ _id: id });
-
-    if (!data) {
-      return res.status(404).send({ message: "Product Not found" });
+      if (uploaded.length) changes.images = uploaded.map((image) => image.secure_url);
+      const data = update
+        ? await Product.findByIdAndUpdate(id, changes, { new: true, runValidators: true })
+        : await Product.create({ ...changes, userEmail: req.userEmailAddress, images: changes.images || [] });
+      if (!data) {
+        await Promise.allSettled(uploaded.map((image) => cloudinary.uploader.destroy(image.public_id)));
+        return res.status(404).json({ message: "Product not found." });
+      }
+      res.status(update ? 200 : 201).json({ id: data.id });
+    } catch (error) {
+      await Promise.allSettled(uploaded.map((image) => cloudinary.uploader.destroy(image.public_id)));
+      next(error);
     }
+  };
+}
 
-    return res
-      .status(200)
-      .send({ message: "Product fetched ", data, success: true });
-  } catch (err) {
-    return res.status(500).send({ message: err.message, success: false });
-  }
-};
-
-const deleteSingleProductController = async (req, res) => {
-  const { id } = req.query;
-
+async function deleteSingleProductController(req, res, next) {
   try {
-    const data = await ProductModel.findOne({ _id: id });
-
-    if (!data) {
-      return res.status(404).send({ message: "Product Not found" });
-    }
-
-    await ProductModel.findByIdAndDelete({ _id: id });
-
-    const newData = await ProductModel.find();
-
-    return res.status(200).send({
-      message: "product successfully fetched",
-      data: newData,
-      success: true,
-    });
-  } catch (err) {
-    return res.status(500).send({ message: err.message, success: false });
+    const { id } = req.query;
+    if (!isObjectIdOrHexString(id)) return res.status(400).json({ message: "Invalid product." });
+    const product = await Product.findByIdAndDelete(id);
+    if (!product) return res.status(404).json({ message: "Product not found." });
+    res.sendStatus(204);
+  } catch (error) {
+    next(error);
   }
-};
+}
 
 module.exports = {
-  createProductController,
-  getProductDataController,
-  updateProductController,
-  getSingleProductDocumentController,
-  deleteSingleProductController,
+  getProductDataController, getSingleProductDocumentController, deleteSingleProductController,
+  createProductController: saveProduct(false), updateProductController: saveProduct(true),
 };

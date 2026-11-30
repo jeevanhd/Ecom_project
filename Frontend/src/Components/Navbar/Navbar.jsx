@@ -1,122 +1,41 @@
-import { Home, Menu, Package, Plus, ShoppingCart, User, X } from "lucide-react";
-import { useState } from "react";
-import { Link, NavLink } from "react-router-dom";
+import { ArrowUpRight, Leaf, ShoppingBag, UserRound } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Link, NavLink, useLocation } from "react-router-dom";
+import { demoCartCount, demoMode, session } from "../../shop";
 
-const Navbar = () => {
-  const [isOpen, setIsOpen] = useState(false);
-  const toggleMenu = () => {
-    setIsOpen(!isOpen);
-  };
+export default function Navbar() {
+  const location = useLocation();
+  const [count, setCount] = useState(demoCartCount);
+  const signedIn = !demoMode && Boolean(session());
+  useEffect(() => {
+    const update = () => setCount(demoCartCount());
+    window.addEventListener("shop:cart", update);
+    window.addEventListener("storage", update);
+    return () => {
+      window.removeEventListener("shop:cart", update);
+      window.removeEventListener("storage", update);
+    };
+  }, []);
 
-  const navItems = [
-    { to: "/", label: "Home", icon: Home },
-    { to: "/product-entry-page", label: "Add Products", icon: Plus },
-    { to: "/cart", label: "Cart", icon: ShoppingCart },
-    { to: "/profile", label: "Profile", icon: User },
-    { to: "/order-history", label: "Orders", icon: Package },
-  ];
+  useEffect(() => {
+    if (location.hash === "#collection") document.getElementById("collection")?.scrollIntoView();
+    else window.scrollTo(0, 0);
+  }, [location]);
 
   return (
-    <nav className="bg-white sticky top-0 z-50 shadow-lg border-b border-gray-200">
-      <div className="container-modern">
-        <div className="flex justify-between items-center h-16">
-          {/* Logo */}
-          <div className="flex items-center space-x-2">
-            <div className="w-10 h-10 bg-gradient-to-r from-purple-500 to-pink-500 rounded-lg flex items-center justify-center">
-              <ShoppingCart className="w-6 h-6 text-white" />
-            </div>
-            <span className="text-xl font-bold text-gradient">EcoMart</span>
-          </div>
-
-          {/* Desktop Navigation */}
-          <div className="hidden md:flex items-center space-x-1">
-            {navItems.map(({ to, label, icon: Icon }) => (
-              <NavLink
-                key={to}
-                to={to}
-                end={to === "/"}
-                className={({ isActive }) =>
-                  `flex items-center space-x-2 px-4 py-2 rounded-lg transition-all duration-200 ${
-                    isActive
-                      ? "bg-gradient-to-r from-purple-500 to-pink-500 text-white shadow-lg"
-                      : "text-gray-700 hover:bg-gray-100 hover:text-purple-600"
-                  }`
-                }
-              >
-                <Icon className="w-4 h-4" />
-                <span className="font-medium">{label}</span>
-              </NavLink>
-            ))}
-          </div>
-
-          {/* Auth Buttons */}
-          <div className="hidden md:flex items-center space-x-3">
-            <Link to="/login" className="btn-outline-modern">
-              Login
-            </Link>
-            <Link to="/signup" className="btn-gradient">
-              Sign Up
-            </Link>
-          </div>
-
-          {/* Mobile Menu Button */}
-          <div className="md:hidden">
-            <button
-              onClick={toggleMenu}
-              className="p-2 rounded-lg text-gray-700 hover:bg-gray-100 transition-colors duration-200"
-            >
-              {isOpen ? (
-                <X className="w-6 h-6" />
-              ) : (
-                <Menu className="w-6 h-6" />
-              )}
-            </button>
-          </div>
+    <header className="shop-header">
+      <div className="shop-width nav-inner">
+        <Link to="/" className="wordmark"><span><Leaf size={19} /></span>EcoMart</Link>
+        <nav aria-label="Store navigation" className="shop-nav">
+          <Link to="/#collection">Collection</Link>
+          <NavLink to="/order-history">Orders</NavLink>
+        </nav>
+        <div className="nav-actions">
+          {!demoMode && <Link to={signedIn ? "/profile" : "/login"} className="nav-account" aria-label={signedIn ? "Account" : "Sign in"}><UserRound size={18} /><span>{signedIn ? "Account" : "Sign in"}</span></Link>}
+          <Link to="/cart" className="nav-bag" aria-label={demoMode ? `Bag, ${count} items` : "Bag"}><ShoppingBag size={17} /><span>Bag</span>{demoMode && <b>{count}</b>}</Link>
         </div>
-
-        {/* Mobile Menu */}
-        {isOpen && (
-          <div className="md:hidden py-4 space-y-2 border-t border-gray-200">
-            {navItems.map(({ to, label, icon: Icon }) => (
-              <NavLink
-                key={to}
-                to={to}
-                end={to === "/"}
-                onClick={() => setIsOpen(false)}
-                className={({ isActive }) =>
-                  `flex items-center space-x-3 px-4 py-3 rounded-lg transition-all duration-200 ${
-                    isActive
-                      ? "bg-gradient-to-r from-purple-500 to-pink-500 text-white"
-                      : "text-gray-700 hover:bg-gray-100"
-                  }`
-                }
-              >
-                <Icon className="w-5 h-5" />
-                <span className="font-medium">{label}</span>
-              </NavLink>
-            ))}
-
-            <div className="pt-4 space-y-2 border-t border-gray-200">
-              <Link
-                to="/login"
-                onClick={() => setIsOpen(false)}
-                className="block w-full text-center btn-outline-modern"
-              >
-                Login
-              </Link>
-              <Link
-                to="/signup"
-                onClick={() => setIsOpen(false)}
-                className="block w-full text-center btn-gradient"
-              >
-                Sign Up
-              </Link>
-            </div>
-          </div>
-        )}
       </div>
-    </nav>
+      {demoMode && <div className="demo-strip">Portfolio demo <span aria-hidden="true">·</span> Sample orders only <a href="https://github.com/jeevanhd/Ecom_project" aria-label="View project on GitHub"><ArrowUpRight size={14} /></a></div>}
+    </header>
   );
-};
-
-export default Navbar;
+}
