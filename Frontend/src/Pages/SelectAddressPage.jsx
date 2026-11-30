@@ -1,40 +1,26 @@
 import axios from "axios";
-import React, { useEffect, useState } from "react";
-import { useSelector } from "react-redux";
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import AddressList from "../Components/Profile/AddressList";
-import API from '../apiBase';
+import { auth, shopError } from "../shop";
+import API from "../apiBase";
 
-const SelectAddressPage = () => {
-  const [allAddresses, setAllAddress] = useState([]);
-  const data = useSelector((state) => state.user);
-
+export default function SelectAddressPage() {
+  const [addresses, setAddresses] = useState(null);
+  const [error, setError] = useState("");
   useEffect(() => {
-    const fetchAddresses = async () => {
-      const token = localStorage.getItem("token");
-      if (!token) {
-        alert("Please login to access your addresses");
-        return;
-      }
-
-      try {
-        const response = await axios.get(
-          `${API}/user/get-address?token=${token}`
-        );
-        setAllAddress(response.data.userInfo.address);
-      } catch (error) {
-        console.error("Error fetching addresses:", error);
-        alert("Failed to fetch addresses. Please try again later.");
-      }
-    };
-
-    fetchAddresses();
+    const controller = new AbortController();
+    axios.get(`${API}/user/get-address`, { ...auth(), signal: controller.signal })
+      .then(({ data }) => setAddresses(data.userInfo.address))
+      .catch((failure) => { if (!controller.signal.aborted) setError(shopError(failure)); });
+    return () => controller.abort();
   }, []);
 
-  return (
-    <div>
-      <AddressList addresses={allAddresses} />
-    </div>
-  );
-};
-
-export default SelectAddressPage;
+  return <main className="shop-width shop-page">
+    <h1>Choose a delivery address</h1>
+    {error && <p className="shop-error" role="alert">{error}</p>}
+    {!addresses && !error && <p role="status">Loading addresses…</p>}
+    {addresses && <AddressList addresses={addresses} />}
+    <Link className="text-link" to="/add-address" state={{ checkout: true }}>Add an address</Link>
+  </main>;
+}

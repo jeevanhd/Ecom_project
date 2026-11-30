@@ -1,107 +1,62 @@
-const mongoose = require("mongoose");
-const UserModel = require("../Model/user.model");
-const CartModel = require("../Model/cart.model");
+const { isObjectIdOrHexString } = require("mongoose");
+const Cart = require("../Model/cart.model.js");
+const Product = require("../Model/Product.model.js");
 
-const addToCartController = async (req, res) => {
-  const { productId, quantity } = req.body;
-  const userId = req.UserId;
+function updateQuantity(increment) {
+  return async (req, res, next) => {
+    const { productId, quantity } = req.body;
+    if (!isObjectIdOrHexString(productId) || !Number.isSafeInteger(quantity) || quantity < 1) {
+      return res.status(400).json({ message: "Choose a valid product and quantity." });
+    }
+    try {
+      const product = await Product.findById(productId).select("quantity");
+      if (!product) return res.status(404).json({ message: "Product not found." });
+      const stockError = () => res.status(409).json({ message: "The requested quantity exceeds available stock." });
+      if (quantity > product.quantity) return stockError();
 
+      const key = { userId: req.UserId, productId };
+      if (!increment) {
+        const data = await Cart.findOneAndUpdate(key, { $set: { quantity } }, { new: true });
+        if (!data) return res.status(404).json({ message: "Product is no longer in your bag." });
+        return res.json({ data });
+      }
+
+      const filter = { ...key, quantity: { $lte: product.quantity - quantity } };
+      let data = await Cart.findOneAndUpdate(filter, { $inc: { quantity } }, { new: true });
+      if (data) return res.json({ data });
+      try {
+        data = await Cart.create({ ...key, quantity });
+        return res.status(201).json({ data });
+      } catch (error) {
+        if (error.code !== 11000) throw error;
+        data = await Cart.findOneAndUpdate(filter, { $inc: { quantity } }, { new: true });
+        if (data) return res.json({ data });
+        return stockError();
+      }
+    } catch (error) {
+      next(error);
+    }
+  };
+}
+
+async function getCartProductController(req, res, next) {
   try {
-    if (!mongoose.Types.ObjectId.isValid(productId)) {
-      return res.status(400).send({ message: "Send valid product id" });
-    }
-    if (!mongoose.Types.ObjectId.isValid(userId)) {
-      return res
-        .status(400)
-        .send({ message: "Send valid user id", success: false });
-    }
-
-    const checkUserPresent = await UserModel.findOne({ _id: userId });
-    if (!checkUserPresent) {
-      return res
-        .status(401)
-        .send({ message: "unAuthorized Please signup", success: false });
-    }
-
-    const checkProductPresent = await CartModel.findOne({
-      productId: productId,
-    });
-    if (checkProductPresent) {
-      return res
-        .status(400)
-        .send({ message: "Already present in cart", success: false });
-    }
-
-    const data = await CartModel.create({
-      productId,
-      quantity,
-      userId,
-    });
-
-    return res
-      .status(201)
-      .send({
-        message: "Product created successfully",
-        success: true,
-        data: data,
-      });
+    const cartData = await Cart.find({ userId: req.UserId }).populate("productId", "-userEmail");
+    res.json({ cartData: cartData.filter((item) => item.productId) });
   } catch (error) {
-    res.status(500).send({ message: error.message, success: false });
+    next(error);
   }
-};
+}
 
-const getCartProductController = async (req, res) => {
-  const userId = req.UserId;
-
-  try {
-    if (!mongoose.Types.ObjectId.isValid(userId)) {
-      return res.status(401).send({ message: "unAuthorized user " });
-    }
-
-    const checkUserPresent = await UserModel.findOne({ _id: userId });
-    if (!checkUserPresent) {
-      return res.status(401).send({ message: "Un-Authorized Please signup" });
-    }
-
-    const data = await CartModel.find({ userId }).populate("productId");
-    return res.status(200).send({
-      message: "data successfully retrieved",
-      success: true,
-      cartData: data,
-    });
-  } catch (error) {
-    res.status(500).send({ message: error.message, success: false });
-  }
-};
-
-const deleteCartProductController = async (req, res) => {
+async function deleteCartProductController(req, res, next) {
   const productId = req.query.id;
-  const userId = req.UserId;
+  if (!isObjectIdOrHexString(productId)) return res.status(400).json({ message: "Invalid product." });
   try {
-    if (
-      !mongoose.Types.ObjectId.isValid(productId) ||
-      !mongoose.Types.ObjectId.isValid(userId)
-    ) {
-      return res.status(401).send({ message: "Invalid product or user id" });
-    }
-
-    const data = await CartModel.findOneAndDelete({
-      productId: productId,
-      userId: userId,
-    });
-
-    if (!data) {
-      return res.status(404).send({ message: "Product not found in cart" });
-    }
-
-    return res.status(202).send({ message: "Deleted successfully", data });
+    await Cart.deleteOne({ productId, userId: req.UserId });
+    res.sendStatus(204);
   } catch (error) {
-    return res.status(500).send({ message: error.message, success: false });
+    next(error);
   }
-};
+}
 
-module.exports = {
-  addToCartController,
-  getCartProductController,
-  deleteCartProductController,
-};
+module.exports = { addToCartController: updateQuantity(true), changeQuantityController: updateQuantity(false), getCartProductController, deleteCartProductController };

@@ -1,129 +1,92 @@
 const mongoose = require("mongoose");
-const UserModel = require("../Model/user.model.js");
-const OrderModel = require("../Model/order.model.js");
-const CartModel = require("../Model/cart.model.js");
+const User = require("../Model/user.model.js");
+const Cart = require("../Model/cart.model.js");
+const Product = require("../Model/Product.model.js");
+const Order = require("../Model/order.model.js");
 
-const createOrderController = async (req, res) => {
-  const userId = req.UserId;
-  const { Items, address, totalAmount } = req.body;
+function reject(status, message) {
+  throw Object.assign(new Error(message), { status });
+}
 
-  try {
-    if (!mongoose.Types.ObjectId.isValid(userId)) {
-      return res
-        .status(400)
-        .json({ message: "Invalid user id", success: false });
-    }
-
-    const checkUser = await UserModel.findOne({ _id: userId });
-    if (!checkUser) {
-      return res
-        .status(400)
-        .json({ message: "User not found", success: false });
-    }
-
-    if (!Items || Items.length === 0) {
-      return res
-        .status(400)
-        .json({ message: "Items are required", success: false });
-    }
-
-    const order = Items.map(async (ele) => {
-      return await OrderModel.create({
-        user: userId,
-        orderItems: ele.productId._id,
-        shippingAddress: address,
-        totalAmount: totalAmount,
-      });
-    });
-    await Promise.all(order);
-
-    const ItemsMapped = Items.map(async (ele) => {
-      return await CartModel.findByIdAndDelete({ _id: ele._id });
-    });
-
-    const checkDeletedItems = await Promise.all(ItemsMapped);
-
-    return res.status(201).send({
-      message: "Data successfully Fetched",
-      success: true,
-      checkDeletedItems,
-    });
-  } catch (error) {
-    return res.status(500).send({ message: error.message, success: false });
+async function createOrderController(req, res, next) {
+  const { addressId, items } = req.body;
+  if (!mongoose.isObjectIdOrHexString(addressId) || !Array.isArray(items) || !items.length || items.length > 100
+    || items.some((item) => !item || !mongoose.isObjectIdOrHexString(item.id)
+      || !Number.isSafeInteger(item.quantity) || item.quantity < 1 || !Number.isFinite(item.price))
+    || new Set(items.map((item) => item.id.toLowerCase())).size !== items.length) {
+    return res.status(400).json({ message: "Choose a delivery address and review the items in your bag." });
   }
-};
-
-const getUserOrderController = async (req, res) => {
-  const userId = req.UserId;
-  try {
-    if (!mongoose.Types.ObjectId.isValid(userId)) {
-      return res
-        .status(400)
-        .send({ message: "inValid user id", success: false });
-    }
-
-    const checkUser = await UserModel.findOne({ _id: userId });
-    if (!checkUser) {
-      return res
-        .status(401)
-        .send({ message: "Please sign up", success: false });
-    }
-
-    const orders = await OrderModel.find(
-      {
-        user: userId,
-        orderStatus: { $ne: "Cancelled" },
-      },
-      { orderStatus: 1, orderItems: 1 }
-    ).populate("orderItems");
-
-    return res.status(200).send({
-      message: "Data Fetched successfully",
-      success: true,
-      orders,
-    });
-  } catch (error) {
-    return res.status(500).send({ message: error.message });
-  }
-};
-
-const cancelOrderController = async (req, res) => {
-  const userId = req.UserId;
-  const orderId = req.query.orderId;
 
   try {
-    if (!mongoose.Types.ObjectId.isValid(userId)) {
-      return res
-        .status(400)
-        .send({ message: "Invalid user id", success: false });
-    }
-    if (!mongoose.Types.ObjectId.isValid(orderId)) {
-      return res
-        .status(400)
-        .send({ message: "Invalid Order id", success: false });
-    }
+    const order = await mongoose.connection.transaction(async (session) => {
+      const user = await User.findById(req.UserId).select("address").session(session);
+      const address = user?.address.id(addressId);
+      if (!address) reject(404, "Saved delivery address not found.");
 
-    await OrderModel.findByIdAndUpdate(
-      { _id: orderId },
-      {
-        orderStatus: "Cancelled",
-      },
-      {
-        new: true,
+      const cartLines = await Cart.find({ userId: req.UserId, _id: { $in: items.map((item) => item.id) } }).session(session);
+      if (cartLines.length !== items.length) reject(409, "Your bag changed. Go back to review it.");
+
+      const reviewed = new Map(items.map((item) => [item.id.toLowerCase(), item]));
+      const lines = [];
+      for (const line of cartLines) {
+        const requested = reviewed.get(line.id);
+        if (line.quantity !== requested.quantity) reject(409, "Your bag changed. Go back to review it.");
+        const product = await Product.findOneAndUpdate({
+          _id: line.productId, quantity: { $gte: line.quantity }, discountedPrice: requested.price,
+        }, { $inc: { quantity: -line.quantity } }, { session });
+        if (!product) reject(409, "Price or availability changed. Go back to review your bag.");
+        lines.push({ product: product._id, title: product.title, price: product.discountedPrice, quantity: line.quantity });
       }
-    );
 
-    return res.status(200).send({
-      message: "Order Cancelled Successfully",
-      success: true,
+      const totalAmount = lines.reduce((total, line) => total + Math.round(line.price * 100) * line.quantity, 0) / 100;
+      const saved = new Order({ user: req.UserId, items: lines, shippingAddress: address.toObject(), totalAmount });
+      await saved.save({ session });
+      await Cart.deleteMany({ _id: { $in: cartLines.map((line) => line._id) }, userId: req.UserId }, { session });
+      return saved;
     });
+    res.status(201).json({ id: order.id });
   } catch (error) {
-    return res.status(500).send({ message: error.message });
+    next(error);
   }
-};
+}
 
-module.exports = {
-  createOrderController,
-  getUserOrderController,
-  cancelOrderController,
-};
+function presentOrder(order) {
+  const items = order.items?.map((line) => ({
+    productId: { _id: line.product, title: line.title, discountedPrice: line.price },
+    quantity: line.quantity,
+  }));
+  const legacy = order.orderItems || order.OrderItems;
+  return {
+    id: order.id, date: order.createdAt, status: order.orderStatus, total: order.totalAmount,
+    items: items || (legacy ? [{ productId: { _id: legacy._id, title: legacy.title, discountedPrice: order.totalAmount }, quantity: 1 }] : []),
+  };
+}
+
+async function getUserOrderController(req, res, next) {
+  try {
+    const orders = await Order.find({ user: req.UserId }).sort({ createdAt: -1 }).populate("orderItems OrderItems", "title");
+    res.json({ orders: orders.map(presentOrder) });
+  } catch (error) {
+    next(error);
+  }
+}
+
+async function cancelOrderController(req, res, next) {
+  const { orderId } = req.query;
+  if (!mongoose.isObjectIdOrHexString(orderId)) return res.status(400).json({ message: "Invalid order." });
+  try {
+    await mongoose.connection.transaction(async (session) => {
+      const order = await Order.findOneAndUpdate({ _id: orderId, user: req.UserId, orderStatus: "Processing" },
+        { $set: { orderStatus: "Cancelled" } }, { session });
+      if (!order) reject(404, "No cancellable order was found.");
+      for (const item of order.items || []) {
+        await Product.updateOne({ _id: item.product }, { $inc: { quantity: item.quantity } }, { session });
+      }
+    });
+    res.json({ success: true });
+  } catch (error) {
+    next(error);
+  }
+}
+
+module.exports = { createOrderController, getUserOrderController, cancelOrderController };

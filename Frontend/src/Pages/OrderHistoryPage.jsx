@@ -1,74 +1,50 @@
 import axios from "axios";
-import React, { useEffect, useState } from "react";
-import CartCard from "../Components/ProductCard/CartCard";
-import { useSelector } from "react-redux";
-import API from '../apiBase';
+import { ArrowRight, CheckCircle2, Package } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Link, Navigate, useLocation } from "react-router-dom";
+import API from "../apiBase";
+import { auth, demoMode, demoOrders, money, session, shopError } from "../shop";
 
-const OrderHistoryPage = () => {
-  const [orderData, setOrderData] = useState([]);
-  const data = useSelector((state) => state.user);
-
-  const fetchOrderProducts = async () => {
-    const token = localStorage.getItem("token");
-    if (!token) {
-      return alert("Token not found");
-    }
-    try {
-      const response = await axios.get(
-        `${API}/orders/user-orders-data?token=${token}`
-      );
-
-      const reverseData = response.data.orders?.reverse();
-      setOrderData(reverseData);
-      console.log(response.data.orders);
-    } catch (error) {
-      console.error(error);
-    }
-  };
+export default function OrderHistoryPage() {
+  const { state } = useLocation();
+  const [orders, setOrders] = useState(() => demoMode ? demoOrders() : null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    fetchOrderProducts();
+    if (demoMode || !session()) return;
+    const controller = new AbortController();
+    axios.get(`${API}/order/user-order-data`, { ...auth(), signal: controller.signal })
+      .then(({ data }) => setOrders(data.orders))
+      .catch((failure) => { if (!controller.signal.aborted) setError(shopError(failure)); });
+    return () => controller.abort();
   }, []);
 
-  const handleCancelOrder = async (id) => {
-    const token = localStorage.getItem("token");
-    if (!token) {
-      return alert("Token not found");
-    }
-
+  async function cancel(id) {
+    setBusy(true);
+    setError("");
     try {
-      await axios.patch(
-        `${API}/orders/cancel-order?token=${token}&orderId=${id}`
-      );
-
-      fetchOrderProducts();
-    } catch (error) {
-      console.error(error);
+      await axios.patch(`${API}/order/cancel-order`, null, { ...auth(), params: { orderId: id } });
+      setOrders((current) => current.map((order) => order.id === id ? { ...order, status: "Cancelled" } : order));
+    } catch (failure) {
+      setError(shopError(failure));
+    } finally {
+      setBusy(false);
     }
-  };
+  }
 
-  return (
-    <div>
-      {orderData?.map((data, index) => {
-        return (
-          <div key={index}>
-            <CartCard
-              title={data.orderItems.title}
-              images={data.orderItems.images[0]}
-              //   Index={index}
-              description={data.orderItems.description}
-              originalPrice={data.orderItems.originalPrice}
-              discountedPrice={data.orderItems.discountedPrice}
-              id={data._id}
-              orderStatus={data.orderStatus}
-              createdBy={"jeev@hd.com"}
-              handleCancelOrder={handleCancelOrder}
-            />
-          </div>
-        );
-      })}
-    </div>
-  );
-};
-
-export default OrderHistoryPage;
+  if (!demoMode && !session()) return <Navigate to="/login" replace />;
+  return <main className="shop-width shop-page">
+    <h1>Your orders</h1>
+    {state?.orderPlaced && <p className="shop-success" role="status"><CheckCircle2 size={20} /> {demoMode ? "Demo order placed." : "Order placed."}</p>}
+    {error && <p className="shop-error" role="alert">{error}</p>}
+    {!orders && !error && <p role="status">Loading orders…</p>}
+    {orders?.length === 0 && <div className="shop-empty"><Package size={29} /><h2>No orders yet</h2><Link className="shop-button" to="/#collection">Explore the collection <ArrowRight size={17} /></Link></div>}
+    <div className="order-list">{orders?.map((order) => <article key={order.id} className="purchase-summary order-card">
+      <header><div><h2>Order #{order.id}</h2>{order.date && <time dateTime={order.date}>{new Date(order.date).toLocaleDateString("en-IN", { dateStyle: "medium" })}</time>}</div><span>{demoMode ? "Demo order" : order.status}</span></header>
+      {order.items.map(({ productId, quantity }, index) => <p key={`${productId._id}-${index}`}><span>{productId.title} × {quantity}</span><b>{money(productId.discountedPrice * quantity)}</b></p>)}
+      <p className="summary-total"><span>Total</span><strong>{money(order.total)}</strong></p>
+      {!demoMode && order.status === "Processing" && <button className="text-link" disabled={busy} onClick={() => cancel(order.id)}>Cancel order</button>}
+    </article>)}</div>
+  </main>;
+}

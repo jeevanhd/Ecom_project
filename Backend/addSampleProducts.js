@@ -1,12 +1,7 @@
 const mongoose = require("mongoose");
 const ProductModel = require("./src/Model/Product.model.js");
 
-// Load environment variables
-if (process.env.NODE_ENV !== "PRODUCTION") {
-  require("dotenv").config({
-    path: "./src/Config/.env",
-  });
-}
+require("dotenv").config();
 
 // Sample products data
 const sampleProducts = [

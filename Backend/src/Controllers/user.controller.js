@@ -1,287 +1,95 @@
-const UserModel = require("../Model/user.model.js");
-const ErrorHandler = require("../utilities/errorhandler.js");
-const transporter = require("../utilities/Sendmail.js");
+const User = require("../Model/user.model.js");
 const jwt = require("jsonwebtoken");
 const bcrypt = require("bcrypt");
-const cloudinary = require("../utilities/cloudinary.js");
-const fs = require("fs");
-const mongoose = require("mongoose");
+const { isObjectIdOrHexString } = require("mongoose");
 
-require("dotenv").config({
-  path: "../config/.env",
-});
+const publicProfile = "Name email role address avatar";
 
-const CreateUser = async (req, res) => {
-  const { Name, email, password } = req.body;
-
-  const CheckUserPresent = await UserModel.findOne({
-    email: email,
-  });
-
-  if (CheckUserPresent) {
-    const error = new ErrorHandler("Already Present in DB", 400);
-
-    return res.status(404).send({
-      message: error.message,
-      status: error.statusCode,
-      success: false,
-    });
+async function signup(req, res, next) {
+  const { name, Name, email, password } = req.body;
+  const customerName = typeof (name || Name) === "string" ? (name || Name).trim() : "";
+  if (!customerName || customerName.length > 100 || typeof email !== "string"
+    || email.length > 254 || !/^\S+@\S+\.\S+$/.test(email)
+    || typeof password !== "string" || password.length < 8 || Buffer.byteLength(password) > 72) {
+    return res.status(400).json({ message: "Enter a name, a valid email and a password of at least 8 characters and at most 72 bytes." });
   }
-
-  const newUser = new UserModel({
-    Name: Name,
-    email: email,
-    password: password,
-  });
-
-  const data = {
-    Name,
-    email,
-    password,
-  };
-  const token = generateToken(data);
-  await transporter.sendMail({
-    to: "jeevanhd1313@gmail.com",
-    from: "jeevanhd1313@gmail.com",
-    subject: "verification email from follow along project",
-    text: "Text",
-    html: `<h1>Hello world   http://localhost:5173/activation/${token} </h1>`,
-  });
-
-  await newUser.save();
-
-  return res.send("User Created Successfully");
-};
-
-const generateToken = (data) => {
-  const token = jwt.sign(
-    { name: data.name, email: data.email, id: data.id },
-    process.env.SECRET_KEY
-  );
-  return token;
-};
-
-const verifyUser = (token) => {
-  const verify = jwt.verify(token, process.env.SECRET_KEY);
-  if (verify) {
-    return verify;
-  } else {
-    return false;
-  }
-};
-
-const verifyUserController = async (req, res) => {
-  const { token } = req.query;
   try {
-    if (verifyUser(token)) {
-      return res
-        .status(200)
-        .cookie("token", token)
-        .json({ token, success: true });
-    }
-    return res.status(403).send({ message: "token expired" });
-  } catch (er) {
-    return res.status(403).send({ message: er.message });
-  }
-};
-
-const signup = async (req, res) => {
-  const { name, email, password } = req.body;
-  try {
-    const checkUserPresentInDB = await UserModel.findOne({ email: email });
-    if (checkUserPresentInDB) {
-      return res.status(403).send({ message: "User already present" });
-    }
-
-    const imageAddress = await cloudinary.uploader
-      .upload(req.file.path, {
-        folder: "uploads",
-      })
-      .then((result) => {
-        fs.unlinkSync(req.file.path);
-        return result.url;
-      });
-
-    bcrypt.hash(password, 10, async function (err, hashedPassword) {
-      try {
-        if (err) {
-          return res.status(403).send({ message: err.message });
-        }
-        await UserModel.create({
-          Name: name,
-          email,
-          password: hashedPassword,
-          avatar: {
-            url: imageAddress,
-            public_id: `${email}_public_id`,
-          },
-        });
-
-        return res.status(201).send({ message: "User created successfully.." });
-      } catch (er) {
-        return res.status(500).send({ message: er.message });
-      }
+    await User.create({
+      Name: customerName,
+      email: email.trim().toLowerCase(),
+      password: await bcrypt.hash(password, 10),
     });
-  } catch (er) {
-    return res.status(500).send({ message: er.message });
+    res.status(201).json({ message: "Account created. You can sign in now." });
+  } catch (error) {
+    if (error.code === 11000) return res.status(409).json({ message: "An account already uses this email." });
+    next(error);
   }
-};
+}
 
-const login = async (req, res) => {
+async function login(req, res, next) {
   const { email, password } = req.body;
-  try {
-    const checkUserPresentInDB = await UserModel.findOne({ email: email });
-
-    if (!checkUserPresentInDB) {
-      return res.status(404).send({ message: "User not found" });
-    }
-
-    bcrypt.compare(
-      password,
-      checkUserPresentInDB.password,
-      function (err, result) {
-        if (err) {
-          return res.status(403).send({ message: err.message, success: false });
-        }
-        let data = {
-          id: checkUserPresentInDB._id,
-          email,
-          password: checkUserPresentInDB.password,
-        };
-        const token = generateToken(data);
-
-        return res
-          .status(200)
-          .cookie("token", token, {
-            httpOnly: true,
-            secure: true,
-            sameSite: "strict",
-          })
-          .send({
-            message: "User logged in successfully..",
-            success: true,
-            token,
-          });
-      }
-    );
-  } catch (er) {
-    return res.status(403).send({ message: er.message, success: false });
+  if (typeof email !== "string" || typeof password !== "string" || Buffer.byteLength(password) > 72) {
+    return res.status(400).json({ message: "Enter your email and password." });
   }
-};
-
-const getUserData = async (req, res) => {
-  const userId = req.UserId;
   try {
-    if (!mongoose.Types.ObjectId.isValid(userId)) {
-      return res.status(401).send({ message: "Invalid user id" });
+    const user = await User.findOne({ email: email.trim().toLowerCase() }).collation({ locale: "en", strength: 2 });
+    if (!user || !(await bcrypt.compare(password, user.password))) {
+      return res.status(401).json({ message: "Email or password is incorrect." });
     }
-
-    const checkUserPresentInDB = await UserModel.findOne({ _id: userId });
-    if (!checkUserPresentInDB) {
-      return res
-        .status(401)
-        .send({ message: "please Signup, user not present" });
-    }
-
-    res.status(200).send({ data: checkUserPresentInDB });
+    const token = jwt.sign({ id: user.id, email: user.email }, process.env.SECRET_KEY, { expiresIn: "8h" });
+    res.json({ token, success: true });
   } catch (error) {
-    res.status(500).send({ message: error.message });
+    next(error);
   }
-};
+}
 
-const AddAddressController = async (req, res) => {
-  const userId = req.UserId;
-  const { city, country, address1, address2, zipCode, addressType } = req.body;
+async function getUserData(req, res, next) {
   try {
-    const userFindOne = await UserModel.findOne({ _id: userId });
-
-    if (!userFindOne) {
-      return res
-        .status(404)
-        .send({ message: "user not found", success: false });
-    }
-
-    const userAddress = {
-      country,
-      city,
-      address1,
-      address2,
-      zipCode,
-      addressType,
-    };
-
-    userFindOne.address.push(userAddress);
-    const response = await userFindOne.save();
-
-    return res
-      .status(201)
-      .send({ message: "added successfully", success: true, response });
+    const data = await User.findById(req.UserId).select(publicProfile);
+    if (!data) return res.status(404).json({ message: "Account not found." });
+    res.json({ data });
   } catch (error) {
-    return res.status(500).send({ message: error.message });
+    next(error);
   }
-};
+}
 
-const GetAddressController = async (req, res) => {
-  const userId = req.UserId;
+async function AddAddressController(req, res, next) {
+  const { city, country, address1, address2 = "", zipCode, addressType } = req.body;
+  const required = [city, country, address1, addressType];
+  if (required.some((field) => typeof field !== "string" || !field.trim() || field.length > 200)
+    || typeof address2 !== "string" || address2.length > 200 || !/^[0-9]{4,10}$/.test(zipCode)) {
+    return res.status(400).json({ message: "Enter a complete delivery address and a valid postal code." });
+  }
   try {
-    if (!mongoose.Types.ObjectId.isValid(userId)) {
-      return res.status(401).send({ message: "Please login, un-Authorized" });
-    }
-
-    const checkUser = await UserModel.findOne({ _id: userId }, { address: 1 });
-    if (!checkUser) {
-      return res.status(401).send({ message: "Please signup" });
-    }
-
-    return res
-      .status(200)
-      .send({ userInfo: checkUser, message: "Success", status: true });
+    const user = await User.findByIdAndUpdate(req.UserId, {
+      $push: { address: { city: city.trim(), country: country.trim(), address1: address1.trim(), address2: address2.trim(), zipCode, addressType: addressType.trim() } },
+    });
+    if (!user) return res.status(404).json({ message: "Account not found." });
+    res.status(201).json({ message: "Address saved." });
   } catch (error) {
-    return res.status(500).send({ message: error.message });
+    next(error);
   }
-};
+}
 
-const DeleteAddController = async (req, res) => {
-  const userId = req.UserId;
-  const { id } = req.query;
+async function GetAddressController(req, res, next) {
   try {
-    if (!mongoose.Types.ObjectId.isValid(userId)) {
-      return res.status(401).send({
-        message: "Please login, un-Authorized",
-      });
-    }
-    if (!mongoose.Types.ObjectId.isValid(id)) {
-      return res.status(401).send({ message: "Invalid id" });
-    }
-
-    const checkIfUserPresent = await UserModel.findOne({ _id: userId });
-    if (!checkIfUserPresent) {
-      return res
-        .status(401)
-        .send({ message: "unAuthorized please signup", success: false });
-    }
-
-    const response = await UserModel.findOneAndUpdate(
-      { _id: userId },
-      { $pull: { address: { _id: id } } },
-      { new: true }
-    );
-
-    return res
-      .status(201)
-      .send({ message: "user Address Deleted", success: true, response });
+    const userInfo = await User.findById(req.UserId).select("address");
+    if (!userInfo) return res.status(404).json({ message: "Account not found." });
+    res.json({ userInfo });
   } catch (error) {
-    return res.status(500).send({ message: error.message, success: false });
+    next(error);
   }
-};
+}
 
-module.exports = {
-  CreateUser,
-  verifyUserController,
-  signup,
-  login,
-  getUserData,
-  AddAddressController,
-  GetAddressController,
-  DeleteAddController,
-};
+async function DeleteAddController(req, res, next) {
+  if (!isObjectIdOrHexString(req.params.id)) return res.status(400).json({ message: "Invalid address." });
+  try {
+    const user = await User.findOneAndUpdate({ _id: req.UserId, "address._id": req.params.id }, { $pull: { address: { _id: req.params.id } } });
+    if (!user) return res.status(404).json({ message: "Address not found." });
+    res.json({ success: true });
+  } catch (error) {
+    next(error);
+  }
+}
+
+module.exports = { signup, login, getUserData, AddAddressController, GetAddressController, DeleteAddController };
